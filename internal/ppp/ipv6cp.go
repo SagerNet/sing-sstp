@@ -4,20 +4,18 @@ import (
 	"crypto/rand"
 	"net/netip"
 
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
-const (
-	optionInterfaceID = 1
-	minimumIPv6MTU    = 1280
-)
+const optionInterfaceID = 1
 
-type interfaceID [8]byte
+type interfaceID [header.IIDSize]byte
 
 func newInterfaceID(address netip.Addr) interfaceID {
 	if address.Is6() {
 		value := address.As16()
-		return interfaceID(value[8:])
+		return interfaceID(value[header.IIDOffsetInIPv6Address:])
 	}
 	return interfaceID{}
 }
@@ -35,9 +33,7 @@ func (i interfaceID) linkLocal() netip.Addr {
 	if i == (interfaceID{}) {
 		return netip.Addr{}
 	}
-	address := [16]byte{0xfe, 0x80}
-	copy(address[8:], i[:])
-	return netip.AddrFrom16(address)
+	return header.LinkLocalAddrWithIID(i)
 }
 
 type ipv6cpOptions struct {
@@ -51,7 +47,7 @@ func (o *ipv6cpOptions) check(options []option) (byte, []byte, error) {
 	var peer interfaceID
 	var present bool
 	for _, opt := range options {
-		if opt.kind != optionInterfaceID || len(opt.value) != 8 || present {
+		if opt.kind != optionInterfaceID || len(opt.value) != header.IIDSize || present {
 			reply.reject = append(reply.reject, opt.raw...)
 			continue
 		}
@@ -90,7 +86,7 @@ func (o *ipv6cpOptions) adjust(code byte, options []option) error {
 		if code == configureReject {
 			return E.New("peer rejected IPv6 interface identifier")
 		}
-		if len(opt.value) == 8 {
+		if len(opt.value) == header.IIDSize {
 			o.local = interfaceID(opt.value)
 			if o.local == (interfaceID{}) || o.local == o.suggestion || o.local == o.peer {
 				o.local = randomInterfaceID()

@@ -1,11 +1,11 @@
 package ip
 
 import (
-	"encoding/binary"
 	"net"
 	"net/netip"
 	"time"
 
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common"
 
 	"github.com/insomniacslk/dhcp/dhcpv4"
@@ -34,7 +34,7 @@ func (c *dhcp4Client) start(mtu uint32, now time.Time) {
 	c.request = common.Must1(dhcpv4.NewInform(nil, c.local.AsSlice(),
 		dhcpv4.WithHWType(iana.HWTypePureIP),
 		dhcpv4.WithOption(dhcpv4.OptClientIdentifier(append([]byte{0}, c.local.AsSlice()...))),
-		dhcpv4.WithOption(dhcpv4.OptMaxMessageSize(uint16(max(576, mtu)))),
+		dhcpv4.WithOption(dhcpv4.OptMaxMessageSize(uint16(max(header.IPv4MinimumProcessableDatagramSize, mtu)))),
 		dhcpv4.WithRequestedOptions(
 			dhcpv4.OptionClasslessStaticRoute, microsoftRoutes,
 			dhcpv4.OptionDomainNameServer,
@@ -54,18 +54,15 @@ func (c *dhcp4Client) tick(now time.Time) []byte {
 	c.request.NumSeconds = uint16(now.Sub(c.started) / time.Second)
 	c.next = now.Add(retry)
 	c.attempts++
-	return udpPacket(c.local, netip.AddrFrom4([4]byte{255, 255, 255, 255}), dhcp4ClientPort, dhcp4ServerPort, c.request.ToBytes())
+	return udpPacket(c.local, netip.AddrFrom4(header.IPv4Broadcast.As4()), dhcp4ClientPort, dhcp4ServerPort, c.request.ToBytes())
 }
 
 func dhcp4Message(packet []byte, srcPort, dstPort uint16) *dhcpv4.DHCPv4 {
-	if len(packet) < ipv4HeaderLength || packet[9] != protocolUDP || binary.BigEndian.Uint16(packet[6:])&0x3fff != 0 {
+	ip := header.IPv4(packet)
+	if !ip.IsValid(len(ip)) || ip.TransportProtocol() != header.UDPProtocolNumber || ip.IsFragment() {
 		return nil
 	}
-	offset := int(packet[0]&0x0f) * 4
-	if offset < ipv4HeaderLength {
-		return nil
-	}
-	payload := udpPayload(packet, offset, srcPort, dstPort)
+	payload := udpPayload(ip.Payload(), srcPort, dstPort)
 	if payload == nil {
 		return nil
 	}
@@ -116,11 +113,11 @@ func (r *router) handleDHCP4(packet []byte) ([]byte, bool) {
 		dhcpv4.WithClientIP(request.ClientIPAddr),
 	))
 	maxSize := int(r.mtu)
-	if requested, err := request.MaxMessageSize(); err == nil && requested >= 576 {
+	if requested, err := request.MaxMessageSize(); err == nil && requested >= header.IPv4MinimumProcessableDatagramSize {
 		maxSize = min(maxSize, int(requested))
 	}
 	const dhcpHeader = 236 + 4 + 1
-	available := maxSize - ipv4HeaderLength - udpHeaderLength - dhcpHeader - len(reply.Options.ToBytes())
+	available := maxSize - header.IPv4MinimumSize - header.UDPMinimumSize - dhcpHeader - len(reply.Options.ToBytes())
 	if request.IsOptionRequested(dhcpv4.OptionDomainNameServer) {
 		if dns := addressesForFamily(r.dns, true); len(dns) > 0 {
 			available = addDHCP4Option(reply, dhcpv4.OptDNS(dns...), available)

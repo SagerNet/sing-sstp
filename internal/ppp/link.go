@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-sstp/internal/auth"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
@@ -72,7 +73,7 @@ func (l *Link) Start() error {
 }
 
 func (l *Link) StartNetwork(options NetworkOptions) error {
-	if l.lcpOptions.mtu() < minimumIPv6MTU {
+	if l.lcpOptions.mtu() < header.IPv6MinimumMTU {
 		options.IPv6 = false
 	}
 	if !options.IPv4 && !options.IPv6 {

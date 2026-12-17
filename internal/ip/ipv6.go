@@ -1,12 +1,12 @@
 package ip
 
 import (
-	"encoding/binary"
+	"errors"
 	"net/netip"
 	"slices"
 	"time"
 
-	"github.com/insomniacslk/dhcp/rfc1035label"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 )
 
 const solicitationInterval = 4 * time.Second
@@ -35,7 +35,7 @@ type record[T comparable] struct {
 
 type records[T comparable] []record[T]
 
-func (r *records[T]) set(value T, now time.Time, valid, preferred uint32) {
+func (r *records[T]) set(value T, now time.Time, valid, preferred time.Duration) {
 	index := slices.IndexFunc(*r, func(entry record[T]) bool {
 		return entry.value == value
 	})
@@ -45,9 +45,9 @@ func (r *records[T]) set(value T, now time.Time, valid, preferred uint32) {
 		}
 		return
 	}
-	entry := record[T]{value: value, valid: now.Add(time.Duration(valid) * time.Second)}
+	entry := record[T]{value: value, valid: now.Add(valid)}
 	if preferred > 0 {
-		entry.preferred = now.Add(time.Duration(preferred) * time.Second)
+		entry.preferred = now.Add(preferred)
 	}
 	if index < 0 {
 		*r = append(*r, entry)
@@ -117,7 +117,10 @@ func (h *ipv6Host) tick(now time.Time) []byte {
 		h.retry = min(h.retry*2, time.Hour)
 	}
 	h.next = now.Add(h.retry)
-	return routerSolicit(h.local)
+	packet := make(header.IPv6, header.IPv6MinimumSize+header.ICMPv6RouterSolicitMinimumSize)
+	header.ICMPv6(packet[header.IPv6MinimumSize:]).SetType(header.ICMPv6RouterSolicit)
+	packet.EncodeNDP(h.local, netip.IPv6LinkLocalAllRouters())
+	return packet
 }
 
 func (h *ipv6Host) configure(config *Configuration) {
@@ -154,37 +157,37 @@ func (h *ipv6Host) configure(config *Configuration) {
 	}
 }
 
-func (h *ipv6Host) handle(packet []byte, now time.Time, linkMTU uint32) ([]byte, bool) {
-	if len(packet) < ipv6HeaderLength {
+func (h *ipv6Host) handle(packet header.IPv6, now time.Time, linkMTU uint32) ([]byte, bool) {
+	if !packet.IsValid(len(packet)) {
 		return nil, false
 	}
-	switch packet[6] {
-	case protocolICMPv6:
+	switch packet.TransportProtocol() {
+	case header.ICMPv6ProtocolNumber:
 		message := ndpMessage(packet)
 		if message == nil {
 			return nil, false
 		}
-		src := netip.AddrFrom16([16]byte(packet[8:24]))
-		switch message[0] {
-		case routerAdvertisement:
-			if len(message) < 16 || !src.IsLinkLocalUnicast() {
+		src := packet.SourceAddr()
+		switch message.Type() {
+		case header.ICMPv6RouterAdvert:
+			if len(message) < header.ICMPv6RouterAdvertMinimumSize || !src.IsLinkLocalUnicast() {
 				return nil, true
 			}
-			return h.advertisement(message, now, linkMTU), true
-		case neighborSolicitation:
-			if len(message) >= 24 {
-				target := netip.AddrFrom16([16]byte(message[8:24]))
+			return h.advertisement(message.MessageBody(), now, linkMTU), true
+		case header.ICMPv6NeighborSolicit:
+			if len(message) >= header.ICMPv6NeighborSolicitMinimumSize {
+				target := header.NDPNeighborSolicit(message.MessageBody()).TargetAddr()
 				matches := func(address record[netip.Addr]) bool { return address.value == target }
 				if target == h.local || slices.ContainsFunc(h.dhcp.addresses, matches) || slices.ContainsFunc(h.addresses, matches) {
 					return neighborAdvertise(target, src, false), true
 				}
 			}
 			return nil, true
-		case routerSolicitation, neighborAdvertisement:
+		case header.ICMPv6RouterSolicit, header.ICMPv6NeighborAdvert:
 			return nil, true
 		}
-	case protocolUDP:
-		payload := udpPayload(packet, ipv6HeaderLength, dhcp6ServerPort, dhcp6ClientPort)
+	case header.UDPProtocolNumber:
+		payload := udpPayload(packet.Payload(), dhcp6ServerPort, dhcp6ClientPort)
 		if payload != nil {
 			reply := h.dhcp.handle(h.local, payload, now)
 			h.updateExpiry()
@@ -200,63 +203,58 @@ func (h *ipv6Host) handle(packet []byte, now time.Time, linkMTU uint32) ([]byte,
 	return nil, false
 }
 
-func (h *ipv6Host) advertisement(message []byte, now time.Time, linkMTU uint32) []byte {
+func (h *ipv6Host) advertisement(advert header.NDPRouterAdvert, now time.Time, linkMTU uint32) []byte {
 	defer h.updateExpiry()
-	for options := message[16:]; len(options) >= 2; {
-		length := int(options[1]) * 8
-		if length == 0 || length > len(options) {
-			return nil
-		}
-		option := options[:length]
-		options = options[length:]
-		value := binary.BigEndian.Uint32(option[4:])
-		switch option[0] {
-		case optionPrefix:
-			if length != 32 || option[2] > 128 {
+	options, _ := advert.Options().Iter(false)
+	for {
+		option, done, err := options.Next()
+		if err != nil {
+			if errors.Is(err, header.ErrNDPOptMalformedBody) {
 				continue
 			}
-			prefix := netip.PrefixFrom(netip.AddrFrom16([16]byte(option[16:])), int(option[2])).Masked()
+			return nil
+		}
+		if done {
+			break
+		}
+		switch option := option.(type) {
+		case header.NDPPrefixInformation:
+			prefix := option.NetipPrefix()
 			if !prefix.Addr().IsGlobalUnicast() {
 				continue
 			}
-			if option[3]&flagOnLink != 0 {
-				h.routes.set(prefix, now, value, 0)
+			valid, preferred := option.ValidLifetime(), option.PreferredLifetime()
+			if option.OnLinkFlag() {
+				h.routes.set(prefix, now, valid, 0)
 			}
-			preferred := binary.BigEndian.Uint32(option[8:])
-			if prefix.Bits() == 64 && option[3]&flagAutonomous != 0 && preferred <= value {
-				h.addresses.set(slaac(prefix.Addr(), h.local), now, value, preferred)
+			if prefix.Bits() == 64 && option.AutonomousAddressConfigurationFlag() && preferred <= valid {
+				h.addresses.set(slaac(prefix.Addr(), h.local), now, valid, preferred)
 			}
-		case optionMTU:
-			if value >= 1280 && value <= linkMTU {
-				h.mtu = value
+		case header.NDPMTUOption:
+			if mtu := uint32(option); mtu >= header.IPv6MinimumMTU && mtu <= linkMTU {
+				h.mtu = mtu
 			}
-		case optionRoute:
-			bits := int(option[2])
-			if bits > 128 || length > 24 || bits > (length-8)*8 {
-				continue
+		case header.NDPRouteInformation:
+			h.routes.set(option.NetipPrefix(), now, option.RouteLifetime(), 0)
+		case header.NDPDNSSearchList:
+			domains, _ := option.DomainNames()
+			for _, domain := range domains {
+				h.searchDomains.set(domain, now, option.Lifetime(), 0)
 			}
-			var address [16]byte
-			copy(address[:], option[8:])
-			prefix := netip.PrefixFrom(netip.AddrFrom16(address), bits).Masked()
-			h.routes.set(prefix, now, value, 0)
-		case optionDNSSL:
-			if names, err := rfc1035label.FromBytes(option[8:]); err == nil {
-				for _, domain := range appendDomains(nil, names.Labels...) {
-					h.searchDomains.set(domain, now, value, 0)
-				}
-			}
-		case optionRDNSS:
-			for data := option[8:]; len(data) >= 16; data = data[16:] {
-				h.dns.set(netip.AddrFrom16([16]byte(data)), now, value, 0)
+		case header.NDPRecursiveDNSServer:
+			addresses, _ := option.Addresses()
+			for _, address := range addresses {
+				h.dns.set(netip.AddrFrom16(address.As16()), now, option.Lifetime(), 0)
 			}
 		}
 	}
 	h.next = time.Time{}
-	if len(h.addresses) > 0 || message[5]&flagManaged == 0 {
+	managed := advert.ManagedAddrConfFlag()
+	if len(h.addresses) > 0 || !managed {
 		h.pendingUntil = time.Time{}
 	}
-	if message[5]&(flagManaged|flagOther) != 0 {
-		return h.dhcp.start(h.local, message[5]&flagManaged != 0, now)
+	if managed || advert.OtherConfFlag() {
+		return h.dhcp.start(h.local, managed, now)
 	}
 	h.dnsPending = false
 	return nil

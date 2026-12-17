@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common"
 
 	"github.com/gofrs/uuid/v5"
@@ -187,7 +188,7 @@ func (c *dhcp6Client) handle(local netip.Addr, payload []byte, now time.Time) []
 				continue
 			}
 			address := netip.AddrFrom16([16]byte(offer.IPv6Addr))
-			offers.set(address, now, uint32(offer.ValidLifetime/time.Second), uint32(offer.PreferredLifetime/time.Second))
+			offers.set(address, now, offer.ValidLifetime, offer.PreferredLifetime)
 			if offer.ValidLifetime == 0 {
 				continue
 			}
@@ -288,12 +289,12 @@ func (r *router) handleDHCP6(source netip.Addr, payload []byte) []byte {
 	for i, requested := range request.Options.IANA() {
 		association := &dhcpv6.OptIANA{IaId: requested.IaId}
 		if i == 0 {
-			association.T1 = preferredLifetime * time.Second / 2
-			association.T2 = preferredLifetime * time.Second * 4 / 5
+			association.T1 = preferredLifetime / 2
+			association.T2 = preferredLifetime * 4 / 5
 			association.Options.Add(&dhcpv6.OptIAAddress{
 				IPv6Addr:          r.lease.Peer6.AsSlice(),
-				PreferredLifetime: preferredLifetime * time.Second,
-				ValidLifetime:     validLifetime * time.Second,
+				PreferredLifetime: preferredLifetime,
+				ValidLifetime:     validLifetime,
 			})
 		} else {
 			association.Options.Add(&dhcpv6.OptStatusCode{StatusCode: iana.StatusNoAddrsAvail})
@@ -305,11 +306,11 @@ func (r *router) handleDHCP6(source netip.Addr, payload []byte) []byte {
 		delegation.Options.Add(&dhcpv6.OptStatusCode{StatusCode: iana.StatusNoPrefixAvail})
 		reply.AddOption(delegation)
 	}
-	available := int(r.mtu) - ipv6HeaderLength - udpHeaderLength - len(reply.ToBytes())
-	if dns := addressesForFamily(r.dns, false); len(dns) > 0 && available >= 20 {
-		count := min(len(dns), (available-4)/16)
+	available := int(r.mtu) - header.IPv6MinimumSize - header.UDPMinimumSize - len(reply.ToBytes())
+	if dns := addressesForFamily(r.dns, false); len(dns) > 0 && available >= 4+header.IPv6AddressSize {
+		count := min(len(dns), (available-4)/header.IPv6AddressSize)
 		reply.AddOption(dhcpv6.OptDNS(dns[:count]...))
-		available -= 4 + count*16
+		available -= 4 + count*header.IPv6AddressSize
 	}
 	if len(r.searchDomains) > 0 {
 		names := &rfc1035label.Labels{Labels: r.searchDomains}

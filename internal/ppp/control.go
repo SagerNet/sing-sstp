@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-sstp/internal/auth"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
@@ -95,7 +96,7 @@ func (l *Link) open(c *controlProtocol) error {
 		return l.startAuthentication()
 	case CCP:
 		l.mppe.open()
-		if l.MPPE() != nil && l.lcpOptions.mtu()-MPPEOverhead < minimumIPv6MTU && l.ipv6cp.options != nil {
+		if l.MPPE() != nil && l.lcpOptions.mtu()-MPPEOverhead < header.IPv6MinimumMTU && l.ipv6cp.options != nil {
 			err := l.sendControl(IPv6CP, terminateRequest, l.ipv6cp.nextID(), nil)
 			if err != nil {
 				return err

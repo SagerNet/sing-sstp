@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sagernet/sing-sstp/internal/auth"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
@@ -19,7 +20,6 @@ const (
 	optionACFC           = 8
 
 	defaultMRU = 1500
-	minimumMRU = 68
 )
 
 type lcpOptions struct {
@@ -98,7 +98,7 @@ func (o *lcpOptions) check(options []option) (byte, []byte, error) {
 		switch {
 		case opt.kind == optionMRU && len(opt.value) == 2:
 			mru = binary.BigEndian.Uint16(opt.value)
-			if mru < minimumMRU {
+			if mru < header.IPv4MinimumMTU {
 				reply.nak = appendOption(reply.nak, optionMRU, binary.BigEndian.AppendUint16(nil, o.maxMTU))
 			}
 		case opt.kind == optionAsyncMap && len(opt.value) == 4:
@@ -143,7 +143,7 @@ func (o *lcpOptions) adjust(code byte, options []option) error {
 				o.localMRU = 0
 			} else if len(opt.value) == 2 {
 				suggestion := binary.BigEndian.Uint16(opt.value)
-				if suggestion >= minimumMRU && suggestion <= max(o.maxMTU, defaultMRU) {
+				if suggestion >= header.IPv4MinimumMTU && suggestion <= max(o.maxMTU, defaultMRU) {
 					o.localMRU = suggestion
 				}
 			}

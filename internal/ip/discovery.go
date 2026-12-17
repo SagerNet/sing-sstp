@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common"
 )
 
@@ -69,12 +70,12 @@ func (h *host) Tick(now time.Time) []byte {
 }
 
 func (h *host) Handle(packet []byte, now time.Time) ([]byte, bool) {
-	switch packet[0] >> 4 {
-	case 4:
+	switch header.IPVersion(packet) {
+	case header.IPv4Version:
 		if h.v4.request != nil && h.v4.handle(packet) {
 			return nil, true
 		}
-	case 6:
+	case header.IPv6Version:
 		if h.v6.local.IsValid() {
 			return h.v6.handle(packet, now, h.mtu)
 		}
@@ -155,18 +156,18 @@ func (r *router) Tick(now time.Time) []byte {
 		return nil
 	}
 	if len(r.pending) == 0 {
-		r.advertise(allNodes)
+		r.advertise(netip.IPv6LinkLocalAllNodes())
 	}
 	return r.nextAdvertisement(now)
 }
 
 func (r *router) Handle(packet []byte, now time.Time) ([]byte, bool) {
-	switch packet[0] >> 4 {
-	case 4:
+	switch header.IPVersion(packet) {
+	case header.IPv4Version:
 		if r.local4.IsValid() {
 			return r.handleDHCP4(packet)
 		}
-	case 6:
+	case header.IPv6Version:
 		if r.local6.IsValid() {
 			return r.handleIPv6(packet, now)
 		}

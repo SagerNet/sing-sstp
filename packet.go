@@ -3,12 +3,12 @@ package sstp
 import (
 	"context"
 	"net"
-	"net/netip"
 	"slices"
 	"sync"
 
 	"github.com/sagernet/sing-sstp/internal/ppp"
 	"github.com/sagernet/sing-sstp/internal/wire"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common/buf"
 )
 
@@ -71,16 +71,6 @@ func (r *packetReader) drain() {
 	}
 }
 
-func packetAddresses(packet []byte) (netip.Addr, netip.Addr) {
-	if len(packet) >= 20 && packet[0]>>4 == 4 {
-		return netip.AddrFrom4([4]byte(packet[12:])), netip.AddrFrom4([4]byte(packet[16:]))
-	}
-	if len(packet) >= 40 && packet[0]>>4 == 6 {
-		return netip.AddrFrom16([16]byte(packet[8:])), netip.AddrFrom16([16]byte(packet[24:]))
-	}
-	return netip.Addr{}, netip.Addr{}
-}
-
 func packetBuffer(packet []byte) *buf.Buffer {
 	buffer := buf.NewSize(PacketHeadroom + len(packet))
 	buffer.Resize(PacketHeadroom, len(packet))
@@ -114,7 +104,7 @@ func (w *packetWriter) write(packets []*buf.Buffer) ([]RejectedPacket, error) {
 	var rejected []RejectedPacket
 	batch := packets[:0]
 	for _, packet := range packets {
-		_, destination := packetAddresses(packet.Bytes())
+		_, destination := header.IPAddresses(packet.Bytes())
 		var protocol uint16
 		switch {
 		case destination.Is4() && w.ipv4:
@@ -135,8 +125,8 @@ func (w *packetWriter) write(packets []*buf.Buffer) ([]RejectedPacket, error) {
 			w.mppe.Encrypt(protocol, packet)
 			protocol = ppp.Compressed
 		}
-		header := w.framing.Header(protocol)
-		copy(packet.ExtendHeader(len(header)), header)
+		frameHeader := w.framing.Header(protocol)
+		copy(packet.ExtendHeader(len(frameHeader)), frameHeader)
 		batch = append(batch, packet)
 	}
 	if len(batch) == 0 {

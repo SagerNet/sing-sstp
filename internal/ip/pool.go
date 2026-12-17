@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	E "github.com/sagernet/sing/common/exceptions"
 
 	"go4.org/netipx"
@@ -158,7 +159,7 @@ func (p *Pool) acquire(username string, ipv4 bool) (netip.Addr, netip.Addr, []ad
 func slaac(prefix, local netip.Addr) netip.Addr {
 	address := prefix.As16()
 	id := local.As16()
-	copy(address[8:], id[8:])
+	copy(address[header.IIDOffsetInIPv6Address:], id[header.IIDOffsetInIPv6Address:])
 	return netip.AddrFrom16(address)
 }
 
