@@ -14,6 +14,7 @@ import (
 	"github.com/sagernet/sing-sstp/internal/ip"
 	"github.com/sagernet/sing-sstp/internal/ppp"
 	"github.com/sagernet/sing-sstp/internal/wire"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -249,7 +250,7 @@ func (s *Server) WriteDataPacketBuffersByDestination(packets []*buf.Buffer) {
 	var rejected []RejectedPacket
 	for len(packets) > 0 {
 		packet := packets[0]
-		_, destination := packetAddresses(packet.Bytes())
+		_, destination := header.IPAddresses(packet.Bytes())
 		p := s.lookup(destination)
 		if p == nil {
 			rejected = append(rejected, RejectedPacket{Packet: slices.Clone(packet.Bytes()), Reason: PacketRejectNoRoute})
@@ -259,7 +260,7 @@ func (s *Server) WriteDataPacketBuffersByDestination(packets []*buf.Buffer) {
 		}
 		count := 1
 		for count < len(packets) {
-			_, next := packetAddresses(packets[count].Bytes())
+			_, next := header.IPAddresses(packets[count].Bytes())
 			if next != destination {
 				break
 			}

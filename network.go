@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-sstp/internal/ppp"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common/buf"
 )
 
@@ -27,7 +28,7 @@ func (c *call) receive(ctx context.Context, packet *buf.Buffer) error {
 		packet.Release()
 		return nil
 	}
-	source, _ := packetAddresses(payload)
+	source, _ := header.IPAddresses(payload)
 	if !source.IsValid() || source.Is4() != (protocol == ppp.IPv4) {
 		packet.Release()
 		return nil

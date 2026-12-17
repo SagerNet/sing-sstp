@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	stdTLS "crypto/tls"
-	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-sstp"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
@@ -432,50 +432,54 @@ func readPackets(t *testing.T, ctx context.Context, read func(context.Context) (
 }
 
 func echoPacket(source, target netip.Addr, reply bool, size int) []byte {
-	packet := make([]byte, size)
-	var message []byte
-	var sum uint32
+	fill := func(message []byte, offset int) {
+		for i := offset; i < len(message); i++ {
+			message[i] = byte(i)
+		}
+	}
 	if source.Is4() {
-		packet[0], packet[8], packet[9] = 0x45, 64, 1
-		binary.BigEndian.PutUint16(packet[2:], uint16(size))
-		copy(packet[12:], source.AsSlice())
-		copy(packet[16:], target.AsSlice())
-		binary.BigEndian.PutUint16(packet[10:], internetChecksum(packet[:20], 0))
-		message = packet[20:]
-		if !reply {
-			message[0] = 8
-		}
-	} else {
-		packet[0], packet[6], packet[7] = 0x60, 58, 64
-		binary.BigEndian.PutUint16(packet[4:], uint16(size-40))
-		copy(packet[8:], source.AsSlice())
-		copy(packet[24:], target.AsSlice())
-		message = packet[40:]
-		sum = uint32(len(message)) + 58 + uint32(^internetChecksum(packet[8:40], 0))
-		message[0] = 128
+		packet := make(header.IPv4, size)
+		packet.Encode(&header.IPv4Fields{
+			TotalLength: uint16(size),
+			TTL:         64,
+			Protocol:    uint8(header.ICMPv4ProtocolNumber),
+			SrcAddr:     source,
+			DstAddr:     target,
+		})
+		packet.SetChecksum(^packet.CalculateChecksum())
+		message := header.ICMPv4(packet.Payload())
 		if reply {
-			message[0]++
-		}
-	}
-	binary.BigEndian.PutUint16(message[4:], 1)
-	binary.BigEndian.PutUint16(message[6:], uint16(size))
-	for i := 8; i < len(message); i++ {
-		message[i] = byte(i)
-	}
-	binary.BigEndian.PutUint16(message[2:], internetChecksum(message, sum))
-	return packet
-}
-
-func internetChecksum(data []byte, sum uint32) uint16 {
-	for i, value := range data {
-		if i%2 == 0 {
-			sum += uint32(value) << 8
+			message.SetType(header.ICMPv4EchoReply)
 		} else {
-			sum += uint32(value)
+			message.SetType(header.ICMPv4Echo)
 		}
+		message.SetIdent(1)
+		message.SetSequence(uint16(size))
+		fill(message, header.ICMPv4PayloadOffset)
+		message.SetChecksum(header.ICMPv4Checksum(message, 0))
+		return packet
 	}
-	for sum > 0xffff {
-		sum = (sum >> 16) + (sum & 0xffff)
+	packet := make(header.IPv6, size)
+	packet.Encode(&header.IPv6Fields{
+		PayloadLength:     uint16(size - header.IPv6MinimumSize),
+		TransportProtocol: header.ICMPv6ProtocolNumber,
+		HopLimit:          64,
+		SrcAddr:           source,
+		DstAddr:           target,
+	})
+	message := header.ICMPv6(packet.Payload())
+	if reply {
+		message.SetType(header.ICMPv6EchoReply)
+	} else {
+		message.SetType(header.ICMPv6EchoRequest)
 	}
-	return ^uint16(sum)
+	message.SetIdent(1)
+	message.SetSequence(uint16(size))
+	fill(message, header.ICMPv6PayloadOffset)
+	message.SetChecksum(header.ICMPv6Checksum(header.ICMPv6ChecksumParams{
+		Header: message,
+		Src:    packet.SourceAddressSlice(),
+		Dst:    packet.DestinationAddressSlice(),
+	}))
+	return packet
 }

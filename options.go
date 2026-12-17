@@ -11,6 +11,7 @@ import (
 	"github.com/sagernet/sing-sstp/internal/auth"
 	"github.com/sagernet/sing-sstp/internal/ppp"
 	"github.com/sagernet/sing-sstp/internal/wire"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common/buf"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
@@ -116,7 +117,7 @@ func tunnelMTU(mtu uint32) (uint32, error) {
 	if mtu == 0 {
 		return DefaultMTU, nil
 	}
-	if mtu < 68 || mtu > maxMTU {
+	if mtu < header.IPv4MinimumMTU || mtu > maxMTU {
 		return 0, E.New("invalid SSTP MTU: ", mtu)
 	}
 	return mtu, nil
