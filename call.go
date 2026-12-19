@@ -190,8 +190,7 @@ func (c *call) loop(ctx context.Context) error {
 			return err
 		}
 		if c.connected {
-			c.deadline = time.Now().Add(helloInterval)
-			c.echoPending = false
+			c.resetEcho()
 		}
 		if message == wire.Data {
 			err = c.receive(ctx, packet)
@@ -232,12 +231,18 @@ func (c *call) control(message uint16, packet *buf.Buffer) error {
 				return err
 			}
 			c.connected = true
-			c.deadline = time.Now().Add(helloInterval)
+			c.resetEcho()
 			return c.updateNetwork()
 		}
 	}
 	c.conn.WriteStatus(wire.CallAbort, 0, wire.StatusUnexpectedFrame)
 	return E.New("unexpected SSTP message: ", message)
+}
+
+func (c *call) resetEcho() {
+	c.deadline = time.Now().Add(helloInterval)
+	c.echoPending = false
+	c.conn.SetWriteDeadline(c.deadline.Add(helloInterval))
 }
 
 func (c *call) tick(now time.Time) error {

@@ -71,7 +71,7 @@ func (c *call) updateNetwork() error {
 				return err
 			}
 			c.connected = true
-			c.deadline = time.Now().Add(helloInterval)
+			c.resetEcho()
 		}
 		options, err := c.network.open(result)
 		if err != nil {
